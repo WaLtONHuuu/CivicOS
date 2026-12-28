@@ -1,0 +1,108 @@
+"""创建 CivicOS 数据库：建表，导入投诉明细，载入每日汇总。可以重复运行。"""
+import argparse
+import csv
+import json
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+
+SOURCE = "NYC Open Data erm2-nwe9"
+HERE = os.path.dirname(os.path.abspath(__file__))
+SAMPLE = os.path.join(HERE, "..", "data", "sample", "nyc311_2026-10_first10000")
+SCHEMA = os.path.join(HERE, "schema.sql")
+DEFAULT_DB = os.path.join(HERE, "civicos.db")
+DETAILS_CSV = SAMPLE + ".csv"
+DETAILS_META = SAMPLE + ".metadata.json"
+HISTORY_CSV = os.path.join(HERE, "daily_history.csv")
+FIELDS = ["unique_key", "created_date", "closed_date", "borough",
+          "complaint_type", "status", "latitude", "longitude"]
+
+
+def read_meta(path):
+    if not os.path.isfile(path):
+        return {}
+    with open(path, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def clean_coordinate(text, limit):
+    # 空的或超出范围的坐标存成 NULL：统计时照算，地图上不画。
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return None
+    return number if -limit <= number <= limit else None
+
+
+def load_details(conn, csv_path):
+    rows = []
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as file:
+        for line in csv.DictReader(file):
+            row = {field: line[field].strip() or None for field in FIELDS}
+            # 源数据已经是纽约本地时间，这里只统一写法；格式不对会直接报错。
+            created = datetime.fromisoformat(row["created_date"])
+            row["created_date"] = created.isoformat()
+            if row["closed_date"]:
+                row["closed_date"] = datetime.fromisoformat(row["closed_date"]).isoformat()
+            row["latitude"] = clean_coordinate(row["latitude"], 90)
+            row["longitude"] = clean_coordinate(row["longitude"], 180)
+            rows.append([row[field] for field in FIELDS] + [created.date().isoformat()])
+    before = conn.total_changes
+    # 编号已经存在就跳过，所以重复导入不会多出记录。
+    conn.executemany("INSERT INTO service_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(unique_key) DO NOTHING", rows)
+    return conn.total_changes - before
+
+
+def load_history(conn, csv_path):
+    with open(csv_path, "r", encoding="utf-8", newline="") as file:
+        rows = [(r["date"], r["borough"], r["complaint_type"], int(r["request_count"]))
+                for r in csv.DictReader(file)]
+    if not rows:
+        raise ValueError("History CSV is empty.")
+    dates = [row[0] for row in rows]
+    # 先删掉同一段日期的旧数据再写入，这样重复运行不会重复计数。
+    conn.execute("DELETE FROM daily_category_counts WHERE date BETWEEN ? AND ?",
+                 (min(dates), max(dates)))
+    conn.executemany("INSERT INTO daily_category_counts VALUES (?, ?, ?, ?)", rows)
+    return len(rows)
+
+
+def save_metadata(conn, table, date_column, meta):
+    # 表名和列名只来自下面 create() 里写死的值，不来自用户输入。
+    first, last, count = conn.execute(
+        f"SELECT MIN({date_column}), MAX({date_column}), COUNT(*) FROM {table}").fetchone()
+    # 行数对得上，才能确定这份下载记录说的就是库里的数据。
+    snapshot = meta.get("downloaded_at_utc") if meta.get("row_count") == count else None
+    conn.execute("INSERT OR REPLACE INTO data_metadata VALUES (?, ?, ?, ?, ?, ?)",
+                 (table, SOURCE, snapshot, first, last, count))
+
+
+def create(db_path=DEFAULT_DB, details_csv=DETAILS_CSV, details_meta=DETAILS_META,
+           history_csv=HISTORY_CSV):
+    with open(SCHEMA, "r", encoding="utf-8") as file:
+        schema = file.read()
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(schema)
+        with conn:  # 中途出错会撤销这一步的全部写入
+            print(f"Inserted {load_details(conn, details_csv):,} new requests.")
+            if os.path.isfile(history_csv):
+                print(f"Loaded {load_history(conn, history_csv):,} daily category rows.")
+            else:
+                print("No daily_history.csv yet. Run download_history.py, then run this again.")
+            save_metadata(conn, "service_requests", "local_date", read_meta(details_meta))
+            save_metadata(conn, "daily_category_counts", "date",
+                          read_meta(history_csv + ".metadata.json"))
+        for row in conn.execute("SELECT table_name, min_date, max_date, row_count FROM data_metadata"):
+            print(row)
+    print("Database:", os.path.abspath(db_path))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", default=DEFAULT_DB)
+    parser.add_argument("--details", default=DETAILS_CSV)
+    parser.add_argument("--details-meta", default=DETAILS_META)
+    args = parser.parse_args()
+    create(args.db, args.details, args.details_meta)
