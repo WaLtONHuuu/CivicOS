@@ -54,10 +54,10 @@ if len(df) == 0:# stop here if nothing is left after filtering
     st.warning("No requests match these filters. Try changing them in the sidebar.")
     st.stop()
 
-closed_df = df[(df["status"] == "Closed") & (df["hours"] >= 0)]#close time for the closed requests.
+closed_df = df[(df["status"] == "Closed") & (df["hours"] >= 0)]# Keep valid closed requests.
 
 
-total = len(df)#Headline lines for the filtered data
+total = len(df)# Numbers for the current filters.
 closed = (df["status"] == "Closed").sum()
 rate = closed / total * 100
 is_filtered = total < all_total  # only compare when some filter is on
@@ -163,7 +163,7 @@ with tab4:# Time to close
         stat = st.radio("Statistic", ["Median", "Average"], horizontal=True)
         column = "borough" if group_by == "Borough" else "complaint_type"
 
-        counts = closed_df[column].value_counts()#Count the number of closed requests for each group (borough or complaint type)
+        counts = closed_df[column].value_counts()# Count valid rows in each group.
         big_groups = counts[counts >= MIN_CLOSED].index
         kept_df = closed_df[closed_df[column].isin(big_groups)]
 
