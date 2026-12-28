@@ -6,9 +6,8 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
-START_DATE = "2026-10-01"
-END_DATE = "2026-10-07"
-OUTPUT = "data/raw/nyc311_2026-10-01_2026-10-07.csv"
+DAYS = 90  # 下载最近多少天
+OUTPUT = "data/raw/nyc311_latest_90_days.csv"
 FIELDS = ["unique_key", "created_date", "closed_date", "complaint_type",
           "status", "borough", "latitude", "longitude"]
 API = "https://data.cityofnewyork.us/resource/erm2-nwe9"
@@ -20,11 +19,16 @@ def fetch(format, params):
         ["curl", "-fLsS", "--retry", "2", "--max-time", "90", url], text=True
     )
 
+# 官网最新那一天通常还没收录完，所以结束日期取它的前一天。
+newest = json.loads(fetch("json", {"$select": "max(created_date) AS newest"}))[0]["newest"]
+end = datetime.fromisoformat(newest[:10]) - timedelta(days=1)
+day = end - timedelta(days=DAYS - 1)
+START_DATE, END_DATE = day.date().isoformat(), end.date().isoformat()
+print("Downloading", START_DATE, "to", END_DATE, flush=True)
+
 os.makedirs("data/raw", exist_ok=True)
 daily_counts = {}
 seen = set()
-day = datetime.fromisoformat(START_DATE)
-end = datetime.fromisoformat(END_DATE)
 with open(OUTPUT + ".part", "w", newline="") as file:
     writer = csv.DictWriter(file, fieldnames=FIELDS)
     writer.writeheader()

@@ -1,0 +1,4 @@
+*.db
+daily_history.csv*
+__pycache__/
+update_log.txt
