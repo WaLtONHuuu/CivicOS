@@ -20,7 +20,7 @@ def request(key, created, status="Open", closed=None):
 
 
 class UpdateTests(unittest.TestCase):
-    """用一个假官网代替真正的下载，测试不需要联网。"""
+    """Uses a fake API, so no internet needed."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -36,7 +36,7 @@ class UpdateTests(unittest.TestCase):
             request("1", "2026-10-01T10:00:00", "Closed", "2026-10-21T09:00:00"),
             request("2", "2026-10-20T10:00:00", "In Progress"),
             request("3", "2026-10-21T10:00:00"),
-            request("4", "2026-10-22T01:00:00"),  # 最新一天，还不完整
+            request("4", "2026-10-22T01:00:00"),  # newest day, still incomplete
         ]
         patcher = patch.object(update_data, "fetch", side_effect=self.fake_fetch)
         patcher.start()

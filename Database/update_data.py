@@ -1,4 +1,4 @@
-"""更新数据库：补上新的投诉，并刷新旧投诉的结案状态。可以重复运行。"""
+"""Add new requests and update old ones that have been closed. Safe to run more than once."""
 import argparse
 import json
 import os
@@ -12,8 +12,8 @@ from create_database import DEFAULT_DB, FIELDS, SCHEMA, clean_coordinate, save_m
 
 API = "https://data.cityofnewyork.us/resource/erm2-nwe9.json"
 LIMIT = 50000
-KEEP_DAYS = 90  # 只保留最近多少天的投诉明细；改成 None 就全部保留
-OVERLAP = timedelta(days=3)  # 官网有时晚几天才补上记录，所以每次多往回查 3 天
+KEEP_DAYS = 90  # days of requests to keep, or None to keep everything
+OVERLAP = timedelta(days=3)  # some records show up a few days late
 
 
 def fetch(params):
@@ -24,7 +24,7 @@ def fetch(params):
 
 
 def fetch_rows(where):
-    # 一次最多取 50,000 条，取满了就继续取下一页。
+    # The API returns at most LIMIT rows at a time, so keep asking until we have them all.
     rows = []
     while True:
         page = fetch({"$select": ", ".join(FIELDS), "$where": where,
@@ -39,7 +39,7 @@ def fetch_rows(where):
 
 
 def clean(row):
-    # 空值在返回结果里没有对应的键，row.get 会得到 None，也就是数据库里的 NULL。
+    # The API leaves out empty fields. row.get turns those into None, which is NULL in SQLite.
     row = {field: row.get(field) for field in FIELDS}
     created = datetime.fromisoformat(row["created_date"])
     row["created_date"] = created.isoformat()
@@ -56,7 +56,7 @@ def count_rows(conn):
 
 
 def refresh_closed(conn, since, first_day, before_day):
-    """更新旧投诉：since 之后结案的，把状态和结案时间改成最新的。"""
+    """Update older requests that were closed on or after `since`."""
     rows = fetch_rows(f"closed_date >= '{since}T00:00:00' "
                       f"AND created_date >= '{first_day}T00:00:00' "
                       f"AND created_date < '{before_day}T00:00:00'")
@@ -67,7 +67,7 @@ def refresh_closed(conn, since, first_day, before_day):
 
 
 def save_day(conn, day):
-    """下载一整天的投诉：新编号就插入，已有的就覆盖成最新内容。"""
+    """Download one full day. New requests are added, existing ones are overwritten."""
     rows = fetch_rows(f"created_date >= '{day}T00:00:00' "
                       f"AND created_date < '{day + timedelta(days=1)}T00:00:00'")
     with conn:
@@ -81,7 +81,7 @@ def save_day(conn, day):
                 status = excluded.status, latitude = excluded.latitude,
                 longitude = excluded.longitude, local_date = excluded.local_date
         """, rows)
-        # 这一天已经下载完整，可以放心用明细重算当天的每日汇总。
+        # We have the whole day now, so its daily counts can be redone from the requests.
         conn.execute("DELETE FROM daily_category_counts WHERE date = ?", (str(day),))
         conn.execute("""
             INSERT INTO daily_category_counts
@@ -93,7 +93,7 @@ def save_day(conn, day):
 
 
 def delete_old_details(conn):
-    """删掉太旧的投诉明细。每日汇总不删，预测和异常检测还要用。"""
+    """Delete old requests. The daily counts stay, since forecasting needs them."""
     if KEEP_DAYS is None:
         return 0
     last = conn.execute("SELECT MAX(local_date) FROM service_requests").fetchone()[0]
@@ -120,18 +120,19 @@ def update(db_path=DEFAULT_DB):
         first, last = date.fromisoformat(first), date.fromisoformat(last)
         before = count_rows(conn)
 
-        # 官网最新那一天通常还没收录完，所以只更新到它的前一天。
+        # The newest day is usually incomplete, so stop at the day before.
         newest = fetch({"$select": "max(created_date) AS newest"})[0]["newest"]
         end = date.fromisoformat(newest[:10])
         day = max(first, last - OVERLAP)
 
-        # 第 1 步：旧投诉。从上次更新的时间查起；第一次运行时从明细的最后一天查起。
+        # Older requests: check what closed since the last update.
+        # On the first run there is no last update, so start from the last day we have.
         previous = conn.execute("SELECT MAX(run_at) FROM update_log").fetchone()[0]
         since = date.fromisoformat(previous[:10]) if previous else last
         rechecked = refresh_closed(conn, since - OVERLAP, first, day)
         print(f"Rechecked {rechecked:,} older closed requests.", flush=True)
 
-        # 第 2 步：新投诉。一天一天保存，中途断了，下次会接着来。
+        # New requests. Each day is saved on its own, so a failed run can pick up where it stopped.
         while day < end:
             print(day, f"{save_day(conn, day):,}", flush=True)
             day += timedelta(days=1)

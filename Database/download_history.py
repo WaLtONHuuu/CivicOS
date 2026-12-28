@@ -1,4 +1,4 @@
-"""从 NYC Open Data 下载每日汇总。官方服务器先数好，我们只拿结果，不下载几百万条明细。"""
+"""Download daily request counts from NYC Open Data. The server does the counting, so this stays small."""
 import csv
 import json
 import os
@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import urlencode
 
 START_MONTH = date(2024, 12, 1)
-END_MONTH = date(2026, 12, 1)  # 不含这个月，所以最后一天是 2026-11-30
+END_MONTH = date(2026, 12, 1)  # not included, so the last day is 2026-11-30
 OUTPUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "daily_history.csv")
 API = "https://data.cityofnewyork.us/resource/erm2-nwe9.json"
 LIMIT = 50000
@@ -39,13 +39,13 @@ def download_month(start):
     })
     if len(rows) >= LIMIT:
         raise ValueError("Too many rows for one request.")
-    # 空值在返回结果里没有对应的键，统一写成 Unspecified；用字典相加，避免主键重复。
+    # The API leaves out empty fields, so count those as Unspecified.
     counts = {}
     for row in rows:
         key = (row["request_day"][:10], row.get("borough") or "Unspecified",
                row.get("complaint_type") or "Unspecified")
         counts[key] = counts.get(key, 0) + int(row["request_count"])
-    # 再单独问一次总数，两边一致才算下载完整。
+    # Check our total against the total from the API.
     expected = int(fetch({"$select": "count(*) AS total", "$where": where})[0]["total"])
     if expected == 0 or sum(counts.values()) != expected:
         raise ValueError(f"{start}: totals do not match. Please run again.")
@@ -65,7 +65,7 @@ def main():
             row_count += len(counts)
             print(month.strftime("%Y-%m"), f"{sum(counts.values()):,} requests", flush=True)
             month = next_month(month)
-    os.replace(OUTPUT + ".part", OUTPUT)  # 全部成功才替换旧文件
+    os.replace(OUTPUT + ".part", OUTPUT)  # keep the old file unless everything worked
     with open(OUTPUT + ".metadata.json", "w", encoding="utf-8") as file:
         json.dump({"source": API, "row_count": row_count,
                    "downloaded_at_utc": datetime.now(timezone.utc).isoformat()}, file, indent=2)

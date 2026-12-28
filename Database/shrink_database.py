@@ -1,4 +1,4 @@
-"""缩小数据库文件。运行前先关掉网页，也不要和 update_data.py 同时运行。"""
+"""Make the database file smaller. Stop the website first, and don't run update_data.py at the same time."""
 import argparse
 import os
 import sqlite3
@@ -9,14 +9,14 @@ from update_data import delete_old_details
 
 
 def rebuild_daily_table(conn):
-    """旧的汇总表把主键存了两遍，换成只存一遍的 WITHOUT ROWID 表。"""
+    """Older databases stored the primary key of this table twice. Rebuild it WITHOUT ROWID."""
     sql = conn.execute("SELECT sql FROM sqlite_master "
                        "WHERE name = 'daily_category_counts'").fetchone()[0]
     if "WITHOUT ROWID" in sql.upper():
         return
     before = conn.execute("SELECT COUNT(*), SUM(request_count) FROM daily_category_counts").fetchone()
     conn.execute("BEGIN")
-    with conn:  # 中途出错会全部撤销，旧表还在
+    with conn:  # if this fails, the old table is still there
         conn.execute("""
             CREATE TABLE daily_new (
                 date           TEXT    NOT NULL,
@@ -30,7 +30,7 @@ def rebuild_daily_table(conn):
         after = conn.execute("SELECT COUNT(*), SUM(request_count) FROM daily_new").fetchone()
         if before != after:
             raise ValueError("Row counts do not match. Nothing was changed.")
-        # 视图依赖旧表，先删掉；shrink() 里重新执行 schema.sql 时会建回来。
+        # These views use the old table. Running schema.sql again brings them back.
         conn.execute("DROP VIEW IF EXISTS daily_demand")
         conn.execute("DROP VIEW IF EXISTS detail_coverage")
         conn.execute("DROP TABLE daily_category_counts")
@@ -46,13 +46,13 @@ def shrink(db_path=DEFAULT_DB):
     with closing(sqlite3.connect(db_path, timeout=30)) as conn:
         conn.executescript(schema)
         rebuild_daily_table(conn)
-        conn.execute("DROP INDEX IF EXISTS category_history")  # 旧版的索引，省下的时间不值它占的空间
-        conn.executescript(schema)  # 把视图和索引建回来
+        conn.execute("DROP INDEX IF EXISTS category_history")  # old index, not worth the space
+        conn.executescript(schema)  # put the views back
         deleted = delete_old_details(conn)
         if deleted:
             with conn:
                 save_metadata(conn, "service_requests", "local_date", {})
-        conn.execute("VACUUM")  # 删除数据后文件不会自动变小，VACUUM 才会真正收回空间
+        conn.execute("VACUUM")  # deleting rows doesn't shrink the file, this does
     print(f"Deleted {deleted:,} old requests.")
     print(f"{old_size / 1e6:.0f} MB -> {os.path.getsize(db_path) / 1e6:.0f} MB")
 
