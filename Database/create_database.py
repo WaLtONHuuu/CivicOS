@@ -40,19 +40,40 @@ def load_details(conn, csv_path):
     with open(csv_path, "r", encoding="utf-8-sig", newline="") as file:
         for line in csv.DictReader(file):
             row = {field: line[field].strip() or None for field in FIELDS}
-            # Dates are already in New York time, so this only tidies the format.
             created = datetime.fromisoformat(row["created_date"])
             row["created_date"] = created.isoformat()
             if row["closed_date"]:
                 row["closed_date"] = datetime.fromisoformat(row["closed_date"]).isoformat()
             row["latitude"] = clean_coordinate(row["latitude"], 90)
             row["longitude"] = clean_coordinate(row["longitude"], 180)
-            rows.append([row[field] for field in FIELDS] + [created.date().isoformat()])
+            row["local_date"] = created.date().isoformat()
+            rows.append(row)
     before = conn.total_changes
-    # Skip requests we already have.
-    conn.executemany("INSERT INTO service_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                     "ON CONFLICT(unique_key) DO NOTHING", rows)
+    write_details(conn, rows)
     return conn.total_changes - before
+
+
+def write_details(conn, rows, replace=False):
+    # 明确指定列名，不依赖两种旧数据库的列数和排列顺序。
+    columns = [item[1] for item in conn.execute("PRAGMA table_info(service_requests)")]
+    fields = FIELDS + ["local_date"]
+    for field in ("hour", "hours"):
+        if field in columns:
+            fields.append(field)
+    for row in rows:
+        created = datetime.fromisoformat(row["created_date"])
+        row["hour"] = created.hour
+        row["hours"] = None
+        if row["closed_date"]:
+            closed = datetime.fromisoformat(row["closed_date"])
+            row["hours"] = (closed - created).total_seconds() / 3600
+    sql = (f"INSERT INTO service_requests ({', '.join(fields)}) VALUES ("
+           + ", ".join(":" + field for field in fields) + ") ON CONFLICT(unique_key) ")
+    if replace:
+        sql += "DO UPDATE SET " + ", ".join(f"{field}=excluded.{field}" for field in fields if field != "unique_key")
+    else:
+        sql += "DO NOTHING"
+    conn.executemany(sql, rows)
 
 
 def load_history(conn, csv_path):
@@ -81,6 +102,7 @@ def save_metadata(conn, table, date_column, meta):
 
 def create(db_path=DEFAULT_DB, details_csv=DETAILS_CSV, details_meta=DETAILS_META,
            history_csv=HISTORY_CSV):
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
     with open(SCHEMA, "r", encoding="utf-8") as file:
         schema = file.read()
     with closing(sqlite3.connect(db_path)) as conn:

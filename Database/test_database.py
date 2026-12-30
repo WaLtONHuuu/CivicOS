@@ -72,6 +72,20 @@ class DatabaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 download_history.download_month(start)
 
+    def test_missing_whole_day_is_visible(self):
+        self.write_history([["2026-10-02", "BRONX", "Noise", 20]])
+        self.create()
+        self.assertEqual(self.ask("SELECT detail_count, official_count FROM detail_coverage WHERE date='2026-10-02'"), [(0, 20)])
+
+    def test_import_legacy_columns(self):
+        self.create()
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("ALTER TABLE service_requests ADD COLUMN hour INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE service_requests ADD COLUMN hours REAL")
+            conn.execute("DELETE FROM service_requests")
+        self.create()
+        self.assertEqual(self.ask("SELECT hour, hours FROM service_requests"), [(23, None)])
+
 
 if __name__ == "__main__":
     unittest.main()

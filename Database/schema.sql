@@ -1,5 +1,5 @@
 -- CivicOS database tables.
--- Everything uses IF NOT EXISTS, so running this again won't delete any data.
+-- Tables are preserved on rerun; the coverage view is refreshed without deleting data.
 
 -- One row per 311 request. Same columns as the table in app/db.py.
 CREATE TABLE IF NOT EXISTS service_requests (
@@ -51,14 +51,38 @@ CREATE TABLE IF NOT EXISTS data_metadata (
     row_count   INTEGER NOT NULL
 );
 
--- Compares the requests we have with the official count for each day.
-CREATE VIEW IF NOT EXISTS detail_coverage AS
-SELECT d.date, d.detail_count, o.official_count
-FROM (SELECT local_date AS date, COUNT(*) AS detail_count
-      FROM service_requests GROUP BY local_date) AS d
-LEFT JOIN (SELECT date, SUM(request_count) AS official_count
-           FROM daily_category_counts GROUP BY date) AS o
-ON o.date = d.date;
+-- 独立保存每一天下载时核对的官方数量，包括零条记录的日期。
+-- downloaded_at 为空表示这一天尚未成功下载，可以断点继续。
+CREATE TABLE IF NOT EXISTS detail_downloads (
+    date TEXT PRIMARY KEY NOT NULL,
+    official_count INTEGER CHECK (official_count >= 0),
+    downloaded_at TEXT
+);
+
+-- 重建视图，让已有数据库也能得到修正后的检查逻辑。不会删除表数据。
+DROP VIEW IF EXISTS detail_coverage;
+CREATE VIEW detail_coverage AS
+WITH days AS (
+    SELECT local_date AS date FROM service_requests
+    UNION SELECT date FROM daily_category_counts
+    UNION SELECT date FROM detail_downloads
+), details AS (
+    SELECT local_date AS date, COUNT(*) AS detail_count
+    FROM service_requests GROUP BY local_date
+), history AS (
+    SELECT date, SUM(request_count) AS official_count
+    FROM daily_category_counts GROUP BY date
+)
+SELECT days.date, COALESCE(details.detail_count, 0) AS detail_count,
+       COALESCE(downloads.official_count, history.official_count) AS official_count
+FROM days
+LEFT JOIN details ON details.date = days.date
+LEFT JOIN history ON history.date = days.date
+LEFT JOIN detail_downloads AS downloads ON downloads.date = days.date
+-- 开始 90 天更新后，只检查计划保留的范围，历史汇总不要求保留明细。
+WHERE NOT EXISTS (SELECT 1 FROM detail_downloads)
+   OR days.date BETWEEN (SELECT MIN(date) FROM detail_downloads)
+                    AND (SELECT MAX(date) FROM detail_downloads);
 
 -- Speeds up filtering by date, borough and complaint type.
 CREATE INDEX IF NOT EXISTS requests_by_date
